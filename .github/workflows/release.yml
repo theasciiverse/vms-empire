@@ -66,7 +66,29 @@ jobs:
           name: ${{ matrix.target }}
           path: dist/*
 
+  # macOS: carried over unchanged from the previous release (Mac runners
+  # oversubscribed; this release changes only Windows). The real build is
+  # the macos job below, switched off: drop its `if: false` and put macos
+  # back in release's needs to bring it back.
+  macos-carry:
+    runs-on: ubuntu-24.04
+    env:
+      PREV: v1.23-1
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Mac archives from the previous release
+        run: |
+          mkdir -p dist
+          gh release download "$PREV" -R "$GITHUB_REPOSITORY" -p '*-apple-darwin*' -D dist
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carried-apple-darwin
+          path: dist/*
+
   macos:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -99,10 +121,20 @@ jobs:
           path: dist/*
 
   windows:
+    # cross-built on Linux: apt's MinGW-w64 for x64, llvm-mingw (pinned) for
+    # ARM64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-gnu, cross: x86_64-w64-mingw32 }
+          - { target: aarch64-pc-windows-gnu, cross: aarch64-w64-mingw32 }
     runs-on: ubuntu-24.04
     env:
-      TARGET: x86_64-pc-windows-gnu
-      CROSS: x86_64-w64-mingw32
+      TARGET: ${{ matrix.target }}
+      CROSS: ${{ matrix.cross }}
+      LLVM_MINGW: llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64
+      LLVM_MINGW_SHA256: a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,7 +143,16 @@ jobs:
       - name: Build PDCurses
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-mingw-w64-x86-64
+          if [ "$CROSS" = x86_64-w64-mingw32 ]; then
+            sudo apt-get install -y -qq gcc-mingw-w64-x86-64
+          else
+            curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" \
+              "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$LLVM_MINGW.tar.xz"
+            echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/llvm-mingw.tar.xz" | sha256sum -c
+            tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
+            export PATH="$RUNNER_TEMP/$LLVM_MINGW/bin:$PATH"
+            echo "$RUNNER_TEMP/$LLVM_MINGW/bin" >> "$GITHUB_PATH"
+          fi
           curl -sL "https://github.com/wmcbrine/PDCurses/archive/refs/tags/$PDCURSES_VERSION.tar.gz" | tar xz -C "$RUNNER_TEMP"
           make -C "$RUNNER_TEMP/PDCurses-$PDCURSES_VERSION/wincon" CC=$CROSS-gcc AR=$CROSS-ar pdcurses.a
 
@@ -133,7 +174,7 @@ jobs:
           path: dist/*
 
   release:
-    needs: [linux, macos, windows]
+    needs: [linux, macos-carry, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
